@@ -1,6 +1,17 @@
-import { IsString } from 'class-validator';
+import { IsArray, IsOptional, IsString } from 'class-validator';
 
 export class RackScenarioDto {
+  @IsOptional()
   @IsString()
-  rackId: string;
+  rackId?: string;
+
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  rackIds?: string[];
+
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  demoRackIds?: string[];
 }

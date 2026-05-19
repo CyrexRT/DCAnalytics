@@ -46,8 +46,8 @@ async function main() {
 
   await prisma.simulationState.upsert({
     where: { id: 1 },
-    update: {},
-    create: { id: 1, isRunning: false, telemetryIntervalSeconds: 15 },
+    update: { telemetryIntervalSeconds: 1 },
+    create: { id: 1, isRunning: false, telemetryIntervalSeconds: 1 },
   });
 
   console.log('DCAnalytics seed completed');

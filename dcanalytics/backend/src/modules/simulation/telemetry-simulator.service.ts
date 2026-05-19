@@ -4,7 +4,13 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { AlertsService } from '../alerts/alerts.service';
 import { TelemetryProcessingService } from '../telemetry/telemetry-processing.service';
 
-type Scenario = 'overheat-rack' | 'cooling-failure' | 'power-drop' | 'high-humidity' | 'sensor-offline' | 'ups-failover';
+type Scenario = 'normal-operation' | 'overheat-rack' | 'cooling-failure' | 'power-drop' | 'power-overload' | 'high-humidity' | 'sensor-offline' | 'ups-failover';
+type ActiveScenario = {
+  type: Exclude<Scenario, 'normal-operation'>;
+  rackIds: string[];
+  demoRackIds?: string[];
+  step: number;
+};
 const OFFLINE_SENSOR_TIMEOUT_MS = 5_000;
 const UPS_FAILOVER_DEPLETED_STEP = 6;
 
@@ -38,7 +44,7 @@ export class TelemetrySimulatorService implements OnModuleInit, OnModuleDestroy 
   async start() {
     const state = await this.prisma.simulationState.update({
       where: { id: 1 },
-      data: { isRunning: true },
+      data: { isRunning: true, telemetryIntervalSeconds: 1 },
     });
     this.schedule(state.telemetryIntervalSeconds);
     await this.generateTick();
@@ -54,27 +60,41 @@ export class TelemetrySimulatorService implements OnModuleInit, OnModuleDestroy 
     });
   }
 
-  async reset() {
+  async reset(forceRunning = false) {
     const wasRunning = (await this.ensureState()).isRunning;
     this.scenarioStep = 0;
     await this.alerts.resolveAll();
     await this.prisma.device.updateMany({ data: { status: DeviceStatus.Normal } });
     const state = await this.prisma.simulationState.update({
       where: { id: 1 },
-      data: { activeScenario: null, scenarioTargetRackId: null, isRunning: wasRunning },
+      data: { activeScenario: null, scenarioTargetRackId: null, isRunning: forceRunning || wasRunning, telemetryIntervalSeconds: 1 },
     });
-    if (wasRunning) {
+    if (state.isRunning) {
       this.schedule(state.telemetryIntervalSeconds);
       await this.generateTick();
     }
     return this.status();
   }
 
-  async activateScenario(activeScenario: Scenario, rackId?: string) {
-    this.scenarioStep = 0;
+  async activateScenario(activeScenario: Scenario, rackIds: string[] = [], demoRackIds: string[] = []) {
+    if (activeScenario === 'normal-operation') {
+      return this.reset(true);
+    }
+    const currentState = await this.ensureState();
+    const activeScenarios = this.activeScenarios(currentState.activeScenario, currentState.scenarioTargetRackId);
+    const scenarioIndex = activeScenarios.findIndex((scenario) => scenario.type === activeScenario);
+    const nextScenario: ActiveScenario = { type: activeScenario, rackIds, demoRackIds, step: 0 };
+    const nextScenarios = scenarioIndex >= 0
+      ? activeScenarios.map((scenario, index) => index === scenarioIndex ? nextScenario : scenario)
+      : [...activeScenarios, nextScenario];
     const state = await this.prisma.simulationState.update({
       where: { id: 1 },
-      data: { activeScenario, scenarioTargetRackId: rackId ?? null, isRunning: true },
+      data: {
+        activeScenario: this.serializeActiveScenarios(nextScenarios),
+        scenarioTargetRackId: null,
+        isRunning: true,
+        telemetryIntervalSeconds: 1,
+      },
     });
     this.schedule(state.telemetryIntervalSeconds);
     await this.generateTick();
@@ -87,36 +107,40 @@ export class TelemetrySimulatorService implements OnModuleInit, OnModuleDestroy 
 
     this.scenarioStep += 1;
     const now = new Date();
+    const activeScenarios = this.activeScenarios(state.activeScenario, state.scenarioTargetRackId)
+      .map((scenario) => ({ ...scenario, step: scenario.step + 1 }));
     const racks = await this.prisma.device.findMany({
       where: { type: 'Rack' },
       orderBy: { name: 'asc' },
     });
 
     for (const rack of racks) {
-      if (state.activeScenario === 'sensor-offline' && rack.id === state.scenarioTargetRackId) {
+      const offlineScenario = this.scenarioForRack(activeScenarios, 'sensor-offline', rack.id);
+      if (offlineScenario) {
         await this.checkOfflineRack(rack.id);
         continue;
       }
-      if (state.activeScenario === 'ups-failover' && rack.id === state.scenarioTargetRackId) {
-        const rackIsDown = await this.handleUpsFailover(rack.id);
+      const upsScenario = this.scenarioForRack(activeScenarios, 'ups-failover', rack.id);
+      if (upsScenario) {
+        const rackIsDown = await this.handleUpsFailover(rack.id, upsScenario.step);
         if (rackIsDown) continue;
       }
 
-      const temperature = this.rackTemperature(rack.id, state.activeScenario as Scenario | null, state.scenarioTargetRackId);
-      const humidity = this.rackHumidity(state.activeScenario as Scenario | null);
+      const temperature = this.rackTemperature(rack.id, activeScenarios);
+      const humidity = this.rackHumidity(rack.id, activeScenarios);
       await this.emit(rack.id, SensorType.Temperature, temperature, 'C', now);
       await this.emit(rack.id, SensorType.Humidity, humidity, '%', now);
-      await this.emit(rack.id, SensorType.PowerUsage, this.rackPowerUsage(rack.id, state.activeScenario as Scenario | null, state.scenarioTargetRackId), 'kW', now);
+      await this.emit(rack.id, SensorType.PowerUsage, this.rackPowerUsage(rack.id, activeScenarios), 'kW', now);
       await this.emit(rack.id, SensorType.Load, this.random(24, 83), '%', now);
     }
 
-    await this.emit('coolingunit-01', SensorType.CoolingStatus, state.activeScenario === 'cooling-failure' ? 0 : 1, 'status', now);
-    await this.emit('ups-01', SensorType.BatteryCharge, this.upsBattery(state.activeScenario as Scenario | null), '%', now);
-    await this.emit('powerunit-01', SensorType.Voltage, this.voltage(state.activeScenario as Scenario | null), 'V', now);
+    await this.emit('coolingunit-01', SensorType.CoolingStatus, this.hasScenario(activeScenarios, 'cooling-failure') ? 0 : 1, 'status', now);
+    await this.emit('ups-01', SensorType.BatteryCharge, this.upsBattery(activeScenarios), '%', now);
+    await this.emit('powerunit-01', SensorType.Voltage, this.voltage(activeScenarios), 'V', now);
 
     await this.prisma.simulationState.update({
       where: { id: 1 },
-      data: { lastGeneratedAt: now },
+      data: { lastGeneratedAt: now, activeScenario: this.serializeActiveScenarios(activeScenarios) },
     });
   }
 
@@ -127,14 +151,14 @@ export class TelemetrySimulatorService implements OnModuleInit, OnModuleDestroy 
       select: { timestamp: true },
     });
     if (!last || Date.now() - last.timestamp.getTime() > OFFLINE_SENSOR_TIMEOUT_MS) {
-      await this.telemetry.markOffline(rackId, 'Sensor offline: no telemetry for more than 5 seconds');
+      await this.telemetry.markOffline(rackId, 'Датчик offline: нет телеметрии более 5 секунд');
     }
   }
 
-  private async handleUpsFailover(rackId: string) {
-    if (this.scenarioStep >= UPS_FAILOVER_DEPLETED_STEP) {
+  private async handleUpsFailover(rackId: string, step: number) {
+    if (step >= UPS_FAILOVER_DEPLETED_STEP) {
       await this.alerts.resolveByDedupe(`${rackId}:ups-failover`);
-      await this.telemetry.markOffline(rackId, 'UPS depleted: Rack-07 lost power and went offline');
+      await this.telemetry.markOffline(rackId, 'ИБП разряжен: стойка потеряла питание и ушла offline');
       return true;
     }
 
@@ -142,50 +166,61 @@ export class TelemetrySimulatorService implements OnModuleInit, OnModuleDestroy 
       deviceId: rackId,
       sensorType: null,
       severity: AlertSeverity.Warning,
-      message: 'Main rack power lost; UPS is carrying the load',
+      message: 'Основное питание стойки потеряно, нагрузку держит ИБП',
       dedupeKey: `${rackId}:ups-failover`,
     });
     await this.prisma.device.update({ where: { id: rackId }, data: { status: DeviceStatus.Warning } });
     return false;
   }
 
-  private rackTemperature(rackId: string, scenario: Scenario | null, targetRackId: string | null) {
-    if (scenario === 'overheat-rack' && rackId === targetRackId) {
-      return [27, 30.5, 33, 36, 39][Math.min(this.scenarioStep - 1, 4)];
+  private rackTemperature(rackId: string, activeScenarios: ActiveScenario[]) {
+    const overheat = this.scenarioForRack(activeScenarios, 'overheat-rack', rackId);
+    if (overheat) {
+      return [27, 30.5, 33, 36, 39][Math.min(overheat.step - 1, 4)];
     }
-    if (scenario === 'cooling-failure' && ['rack-02', 'rack-03', 'rack-06', 'rack-07'].includes(rackId)) {
-      return Math.min(38, 27 + this.scenarioStep * 2.2);
+    const cooling = this.scenarioForRack(activeScenarios, 'cooling-failure', rackId);
+    if (cooling) {
+      return Math.min(38, 27 + cooling.step * 2.2);
     }
     return this.random(22, 27);
   }
 
-  private rackPowerUsage(rackId: string, scenario: Scenario | null, targetRackId: string | null) {
-    if (scenario === 'ups-failover' && rackId === targetRackId) {
-      return Math.max(0, 2.2 - this.scenarioStep * 0.35);
+  private rackPowerUsage(rackId: string, activeScenarios: ActiveScenario[]) {
+    const ups = this.scenarioForRack(activeScenarios, 'ups-failover', rackId);
+    if (ups) {
+      return Math.max(0, 2.2 - ups.step * 0.35);
+    }
+    const overload = this.scenarioForRack(activeScenarios, 'power-overload', rackId);
+    if (overload) {
+      return Math.min(11.8, 7.8 + overload.step * 0.9);
     }
     return this.random(2.4, 7.8);
   }
 
-  private rackHumidity(scenario: Scenario | null) {
-    if (scenario === 'high-humidity') {
-      return Math.min(82, 58 + this.scenarioStep * 4);
+  private rackHumidity(rackId: string, activeScenarios: ActiveScenario[]) {
+    const humidity = this.scenarioForRack(activeScenarios, 'high-humidity', rackId);
+    if (humidity) {
+      return Math.min(82, 58 + humidity.step * 4);
     }
     return this.random(35, 55);
   }
 
-  private upsBattery(scenario: Scenario | null) {
-    if (scenario === 'power-drop') {
-      return Math.max(12, 82 - this.scenarioStep * 12);
+  private upsBattery(activeScenarios: ActiveScenario[]) {
+    const powerDrop = activeScenarios.find((scenario) => scenario.type === 'power-drop');
+    if (powerDrop) {
+      return Math.max(12, 82 - powerDrop.step * 12);
     }
-    if (scenario === 'ups-failover') {
-      return Math.max(0, 65 - this.scenarioStep * 14);
+    const ups = activeScenarios.find((scenario) => scenario.type === 'ups-failover');
+    if (ups) {
+      return Math.max(0, 65 - ups.step * 14);
     }
     return this.random(82, 100);
   }
 
-  private voltage(scenario: Scenario | null) {
-    if (scenario === 'power-drop') {
-      return Math.max(188, 218 - this.scenarioStep * 7);
+  private voltage(activeScenarios: ActiveScenario[]) {
+    const powerDrop = activeScenarios.find((scenario) => scenario.type === 'power-drop');
+    if (powerDrop) {
+      return Math.max(188, 218 - powerDrop.step * 7);
     }
     return this.random(220, 230);
   }
@@ -205,10 +240,44 @@ export class TelemetrySimulatorService implements OnModuleInit, OnModuleDestroy 
     this.timer = setInterval(() => void this.generateTick(), intervalSeconds * 1000);
   }
 
+  private targetRackIds(value: string | null) {
+    return value?.split(',').map((item) => item.trim()).filter(Boolean) ?? [];
+  }
+
+  private isTargetRack(rackId: string, targetRackIds: string[], fallbackRackIds: string[] = []) {
+    const ids = targetRackIds.length ? targetRackIds : fallbackRackIds;
+    return ids.includes(rackId);
+  }
+
+  private activeScenarios(value: string | null, legacyRackIds: string | null): ActiveScenario[] {
+    if (!value) return [];
+    try {
+      const parsed = JSON.parse(value) as ActiveScenario[];
+      if (Array.isArray(parsed)) {
+        return parsed.filter((scenario) => scenario.type && Array.isArray(scenario.rackIds));
+      }
+    } catch {
+      return [{ type: value as ActiveScenario['type'], rackIds: this.targetRackIds(legacyRackIds), step: this.scenarioStep }];
+    }
+    return [];
+  }
+
+  private serializeActiveScenarios(activeScenarios: ActiveScenario[]) {
+    return activeScenarios.length ? JSON.stringify(activeScenarios) : null;
+  }
+
+  private scenarioForRack(activeScenarios: ActiveScenario[], type: ActiveScenario['type'], rackId: string) {
+    return activeScenarios.find((scenario) => scenario.type === type && this.isTargetRack(rackId, scenario.rackIds));
+  }
+
+  private hasScenario(activeScenarios: ActiveScenario[], type: ActiveScenario['type']) {
+    return activeScenarios.some((scenario) => scenario.type === type);
+  }
+
   private ensureState() {
     return this.prisma.simulationState.upsert({
       where: { id: 1 },
-      update: {},
+      update: { telemetryIntervalSeconds: 1 },
       create: { id: 1, isRunning: false, telemetryIntervalSeconds: 1 },
     });
   }

@@ -2,20 +2,20 @@
   <article class="rack-card" :class="rack.status.toLowerCase()">
     <header>
       <strong>{{ rack.name }}</strong>
-      <span>{{ rack.status }}</span>
+      <span>{{ statusLabel }}</span>
     </header>
     <div class="metrics">
       <div class="metric">
         <strong>{{ rack.currentTemperature }} C</strong>
-        <span>Temperature</span>
+        <span>Температура</span>
       </div>
       <div class="metric">
         <strong>{{ rack.currentPowerKw }} kW</strong>
-        <span>Power Usage</span>
+        <span>Питание</span>
       </div>
       <div class="metric">
         <strong>{{ rack.currentHumidity }}%</strong>
-        <span>Humidity</span>
+        <span>Влажность</span>
       </div>
     </div>
     <footer>{{ formattedLastSeen }}</footer>
@@ -29,8 +29,18 @@ import type { RackSnapshot } from '../types/dashboard';
 const props = defineProps<{ rack: RackSnapshot }>();
 
 const formattedLastSeen = computed(() => {
-  if (!props.rack.lastSeenAt) return 'No telemetry yet';
-  return new Date(props.rack.lastSeenAt).toLocaleTimeString();
+  if (!props.rack.lastSeenAt) return 'Телеметрии пока нет';
+  return `Обновлено ${new Date(props.rack.lastSeenAt).toLocaleTimeString()}`;
+});
+
+const statusLabel = computed(() => {
+  const labels: Record<string, string> = {
+    Normal: 'Норма',
+    Warning: 'Предупреждение',
+    Critical: 'Критично',
+    Offline: 'Offline',
+  };
+  return labels[props.rack.status];
 });
 </script>
 

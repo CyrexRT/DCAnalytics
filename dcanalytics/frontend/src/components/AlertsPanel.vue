@@ -1,19 +1,19 @@
 <template>
   <section class="panel">
     <div class="panel-title">
-      <h2>Active Alerts</h2>
-      <span>{{ alerts.length }} open</span>
+      <h2>Активные предупреждения</h2>
+      <span>{{ alerts.length }} открыто</span>
     </div>
     <div class="alert-list">
       <article v-for="alert in alerts" :key="alert.id" class="alert-row" :class="alert.severity.toLowerCase()">
         <div>
-          <strong>{{ alert.severity }}</strong>
+          <strong>{{ severityLabel(alert.severity) }}</strong>
           <p>{{ alert.message }}</p>
           <small>{{ alert.device?.name ?? alert.deviceId }} · {{ new Date(alert.createdAt).toLocaleTimeString() }}</small>
         </div>
-        <button @click="$emit('resolve', alert.id)">Resolve</button>
+        <button @click="$emit('resolve', alert.id)">Закрыть</button>
       </article>
-      <div v-if="alerts.length === 0" class="empty">No active alerts</div>
+      <div v-if="alerts.length === 0" class="empty">Активных предупреждений нет</div>
     </div>
   </section>
 </template>
@@ -23,6 +23,15 @@ import type { Alert } from '../types/alerts';
 
 defineProps<{ alerts: Alert[] }>();
 defineEmits<{ resolve: [id: string] }>();
+
+function severityLabel(severity: string) {
+  const labels: Record<string, string> = {
+    Info: 'Инфо',
+    Warning: 'Предупреждение',
+    Critical: 'Критично',
+  };
+  return labels[severity] ?? severity;
+}
 </script>
 
 <style scoped>
