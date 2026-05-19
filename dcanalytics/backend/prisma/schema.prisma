@@ -1,0 +1,107 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum DeviceType {
+  Rack
+  UPS
+  CoolingUnit
+  PowerUnit
+}
+
+enum DeviceStatus {
+  Normal
+  Warning
+  Critical
+  Offline
+}
+
+enum SensorType {
+  Temperature
+  Humidity
+  PowerUsage
+  Load
+  BatteryCharge
+  CoolingStatus
+  Voltage
+}
+
+enum AlertSeverity {
+  Info
+  Warning
+  Critical
+}
+
+model Device {
+  id        String            @id
+  name      String
+  type      DeviceType
+  location  String
+  status    DeviceStatus      @default(Normal)
+  createdAt DateTime          @default(now())
+  updatedAt DateTime          @updatedAt
+  sensors   Sensor[]
+  telemetry TelemetryRecord[]
+  alerts    Alert[]
+}
+
+model Sensor {
+  id                String            @id @default(cuid())
+  deviceId          String
+  type              SensorType
+  unit              String
+  warningThreshold  Float
+  criticalThreshold Float
+  createdAt         DateTime          @default(now())
+  updatedAt         DateTime          @updatedAt
+  device            Device            @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+  telemetry         TelemetryRecord[]
+
+  @@unique([deviceId, type])
+}
+
+model TelemetryRecord {
+  id         String     @id @default(cuid())
+  deviceId   String
+  sensorId   String?
+  sensorType SensorType
+  value      Float
+  unit       String
+  timestamp  DateTime
+  createdAt  DateTime   @default(now())
+  device     Device     @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+  sensor     Sensor?    @relation(fields: [sensorId], references: [id], onDelete: SetNull)
+
+  @@index([deviceId, sensorType, timestamp])
+}
+
+model Alert {
+  id          String        @id @default(cuid())
+  deviceId    String
+  sensorType  SensorType?
+  severity    AlertSeverity
+  message     String
+  createdAt   DateTime      @default(now())
+  resolvedAt  DateTime?
+  isResolved  Boolean       @default(false)
+  dedupeKey   String
+  device      Device        @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+
+  @@index([isResolved, severity])
+  @@index([dedupeKey, isResolved])
+}
+
+model SimulationState {
+  id                       Int       @id @default(1)
+  isRunning                Boolean   @default(false)
+  activeScenario           String?
+  scenarioTargetRackId     String?
+  telemetryIntervalSeconds Int       @default(15)
+  lastGeneratedAt          DateTime?
+  updatedAt                DateTime  @updatedAt
+}
