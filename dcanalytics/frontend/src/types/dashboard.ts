@@ -10,6 +10,25 @@ export type DashboardSummary = {
   upsStatus: string;
 };
 
+export type RackHealthStatus = 'OK' | 'WARNING' | 'CRITICAL';
+
+export type RackHealth = {
+  rackId: string;
+  rackName: string;
+  score: number;
+  status: RackHealthStatus;
+  mainRisk: string;
+  reasons: string[];
+  recommendation: string;
+  usedUnits?: number;
+  freeUnits?: number;
+  totalUnits?: number;
+  occupancyPercent?: number;
+  density?: string;
+  doorOpen?: boolean;
+  backupPowerAvailable?: boolean;
+};
+
 export type RackSnapshot = {
   id: string;
   name: string;

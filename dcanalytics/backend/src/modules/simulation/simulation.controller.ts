@@ -26,14 +26,19 @@ export class SimulationController {
     return this.simulator.reset();
   }
 
+  @Post('scenarios/normal-operation')
+  normalOperation() {
+    return this.simulator.activateScenario('normal-operation');
+  }
+
   @Post('scenarios/overheat-rack')
   overheatRack(@Body() dto: RackScenarioDto) {
-    return this.simulator.activateScenario('overheat-rack', dto.rackId);
+    return this.simulator.activateScenario('overheat-rack', this.rackTargets(dto), dto.demoRackIds ?? []);
   }
 
   @Post('scenarios/cooling-failure')
-  coolingFailure() {
-    return this.simulator.activateScenario('cooling-failure');
+  coolingFailure(@Body() dto: RackScenarioDto) {
+    return this.simulator.activateScenario('cooling-failure', this.rackTargets(dto), dto.demoRackIds ?? []);
   }
 
   @Post('scenarios/power-drop')
@@ -41,18 +46,27 @@ export class SimulationController {
     return this.simulator.activateScenario('power-drop');
   }
 
+  @Post('scenarios/power-overload')
+  powerOverload(@Body() dto: RackScenarioDto) {
+    return this.simulator.activateScenario('power-overload', this.rackTargets(dto), dto.demoRackIds ?? []);
+  }
+
   @Post('scenarios/high-humidity')
-  highHumidity() {
-    return this.simulator.activateScenario('high-humidity');
+  highHumidity(@Body() dto: RackScenarioDto) {
+    return this.simulator.activateScenario('high-humidity', this.rackTargets(dto), dto.demoRackIds ?? []);
   }
 
   @Post('scenarios/sensor-offline')
   sensorOffline(@Body() dto: RackScenarioDto) {
-    return this.simulator.activateScenario('sensor-offline', dto.rackId);
+    return this.simulator.activateScenario('sensor-offline', this.rackTargets(dto), dto.demoRackIds ?? []);
   }
 
   @Post('scenarios/ups-failover')
   upsFailover(@Body() dto: RackScenarioDto) {
-    return this.simulator.activateScenario('ups-failover', dto.rackId);
+    return this.simulator.activateScenario('ups-failover', this.rackTargets(dto), dto.demoRackIds ?? []);
+  }
+
+  private rackTargets(dto: RackScenarioDto) {
+    return dto.rackIds?.length ? dto.rackIds : dto.rackId ? [dto.rackId] : [];
   }
 }

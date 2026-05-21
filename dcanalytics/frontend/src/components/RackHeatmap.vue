@@ -1,8 +1,8 @@
 <template>
   <section class="panel">
     <div class="panel-title">
-      <h2>Rack Heatmap</h2>
-      <span>3x4 data hall view</span>
+      <h2>Тепловая карта стоек</h2>
+      <span>Зал 3x4</span>
     </div>
     <div class="rack-grid">
       <RackCard v-for="rack in racks" :key="rack.id" :rack="rack" />

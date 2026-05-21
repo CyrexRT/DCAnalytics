@@ -6,3 +6,10 @@ export type SimulationState = {
   telemetryIntervalSeconds: number;
   lastGeneratedAt: string | null;
 };
+
+export type ActiveSimulationScenario = {
+  type: string;
+  rackIds: string[];
+  demoRackIds?: string[];
+  step: number;
+};

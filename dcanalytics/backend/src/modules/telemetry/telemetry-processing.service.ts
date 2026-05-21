@@ -96,6 +96,21 @@ export class TelemetryProcessingService {
 
   private buildMessage(deviceName: string, sensorType: SensorType, value: number, unit: string, severity: AlertSeverity) {
     const rounded = Number.isInteger(value) ? value : value.toFixed(1);
-    return `${severity} threshold reached on ${deviceName}: ${sensorType} is ${rounded} ${unit}`;
+    const severityLabel = severity === AlertSeverity.Critical ? 'Критический порог' : 'Порог предупреждения';
+    const sensorLabel = this.sensorLabel(sensorType);
+    return `${severityLabel} на ${deviceName}: ${sensorLabel} ${rounded} ${unit}`;
+  }
+
+  private sensorLabel(sensorType: SensorType) {
+    const labels: Record<SensorType, string> = {
+      Temperature: 'температура',
+      Humidity: 'влажность',
+      PowerUsage: 'потребление питания',
+      Load: 'нагрузка',
+      BatteryCharge: 'заряд ИБП',
+      CoolingStatus: 'статус охлаждения',
+      Voltage: 'напряжение',
+    };
+    return labels[sensorType];
   }
 }

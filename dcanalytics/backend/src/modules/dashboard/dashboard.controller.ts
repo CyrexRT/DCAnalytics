@@ -14,4 +14,9 @@ export class DashboardController {
   racks() {
     return this.dashboardService.racks();
   }
+
+  @Get('health')
+  health() {
+    return this.dashboardService.healthOverview();
+  }
 }
