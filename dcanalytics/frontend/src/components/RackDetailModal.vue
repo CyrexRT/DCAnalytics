@@ -54,8 +54,48 @@
         </div>
 
         <article class="ai-section">
-          <h3>ИИ-сводка</h3>
-          <p>Модуль локальной аналитики Ollama будет добавлен позже.</p>
+          <div class="rack-ai-head">
+            <div>
+              <h3>ИИ-сводка</h3>
+              <p v-if="!aiSummary && !aiLoading">Сформируйте адресную сводку по выбранной стойке.</p>
+              <p v-if="aiLoading">Анализируем стойку через локальную модель...</p>
+            </div>
+            <div class="rack-ai-actions">
+              <span v-if="aiSummary" :class="['ai-source-badge', aiSummary.source]">{{ aiSummary.source === 'ollama' ? 'Ollama' : 'Локальная сводка' }}</span>
+              <button type="button" :disabled="aiLoading" @click="generateRackSummary">{{ aiLoading ? 'Формирование' : 'Сформировать ИИ-сводку' }}</button>
+            </div>
+          </div>
+
+          <p v-if="aiError" class="ai-error">Если ИИ-сводку сформировать не удалось, попробуйте ещё раз.</p>
+
+          <div v-if="aiSummary" class="rack-ai-grid">
+            <article>
+              <h4>Краткое резюме</h4>
+              <p>{{ aiSummary.summary }}</p>
+            </article>
+            <article>
+              <h4>Ключевые наблюдения</h4>
+              <ul>
+                <li v-for="item in aiSummary.keyFindings" :key="item">{{ item }}</li>
+              </ul>
+            </article>
+            <article>
+              <h4>Рекомендации</h4>
+              <ul>
+                <li v-for="item in aiSummary.recommendations" :key="item">{{ item }}</li>
+              </ul>
+            </article>
+            <article>
+              <h4>Приоритетные действия</h4>
+              <ul>
+                <li v-for="item in aiSummary.priorityActions" :key="item">{{ item }}</li>
+              </ul>
+            </article>
+            <article class="rack-ai-wide">
+              <h4>Прогноз</h4>
+              <p>{{ aiSummary.forecast }}</p>
+            </article>
+          </div>
         </article>
       </section>
     </div>
@@ -63,14 +103,141 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue';
+import { computed, ref, watch } from 'vue';
+import { aiAnalyticsApi } from '../api/aiAnalyticsApi';
+import type { AiSummary } from '../types/aiAnalytics';
 import type { RackHealthStatus } from '../types/dashboard';
 import type { OperationalRack } from '../types/topology';
 
 const props = defineProps<{ rack: OperationalRack | null }>();
 defineEmits<{ close: [] }>();
 
+const aiSummary = ref<AiSummary | null>(null);
+const aiLoading = ref(false);
+const aiError = ref(false);
 const lastUpdated = computed(() => props.rack?.lastUpdatedAt ? new Date(props.rack.lastUpdatedAt).toLocaleTimeString() : 'нет данных');
+
+watch(() => props.rack?.id, () => {
+  aiSummary.value = null;
+  aiError.value = false;
+});
+
+async function generateRackSummary() {
+  if (!props.rack) return;
+  aiLoading.value = true;
+  aiError.value = false;
+  try {
+    aiSummary.value = await aiAnalyticsApi.summary({
+      period: 'last10m',
+      scope: 'currentRack',
+      dataCenterId: props.rack.dataCenterId,
+      floorId: props.rack.floorId,
+      hallId: props.rack.hallId,
+      rackId: props.rack.name,
+      reportData: buildRackReportData(props.rack),
+    });
+  } catch (error) {
+    aiError.value = true;
+    console.error(error);
+  } finally {
+    aiLoading.value = false;
+  }
+}
+
+function buildRackReportData(rack: OperationalRack) {
+  const isCritical = rack.status === 'CRITICAL';
+  const isWarning = rack.status === 'WARNING';
+  const activeAlertsCount = rack.activeAlerts.length;
+  const criticalAlertsCount = rack.activeAlerts.filter((alert) => alert.severity === 'Critical').length;
+  const warningAlertsCount = rack.activeAlerts.filter((alert) => alert.severity === 'Warning').length;
+
+  return {
+    period: 'last10m' as const,
+    scope: 'currentRack' as const,
+    generatedAt: new Date().toISOString(),
+    infrastructureSummary: {
+      totalDataCenters: 1,
+      totalFloors: 1,
+      totalHalls: 1,
+      totalRacks: 1,
+      totalUnits: rack.totalUnits,
+      usedUnits: rack.usedUnits,
+      freeUnits: rack.freeUnits,
+      averageOccupancyPercent: rack.occupancyPercent,
+    },
+    healthSummary: {
+      normalRacksCount: rack.status === 'OK' ? 1 : 0,
+      warningRacksCount: isWarning ? 1 : 0,
+      criticalRacksCount: isCritical ? 1 : 0,
+      averageHealthScore: rack.healthScore,
+      worstHealthScore: rack.healthScore,
+    },
+    temperatureSummary: {
+      averageTemperature: rack.temperature,
+      peakTemperature: rack.temperature,
+      minTemperature: rack.temperature,
+      overheatedRacksCount: rack.temperature >= 30 ? 1 : 0,
+    },
+    humiditySummary: {
+      averageHumidity: rack.humidity,
+      peakHumidity: rack.humidity,
+      humidityWarningsCount: rack.humidity >= 65 ? 1 : 0,
+    },
+    powerSummary: {
+      totalPowerUsage: rack.powerKw,
+      peakPowerUsage: rack.powerKw,
+      averagePowerPerRack: rack.powerKw,
+      overloadedRacksCount: rack.powerKw >= 8 ? 1 : 0,
+    },
+    incidentSummary: {
+      activeAlertsCount,
+      criticalAlertsCount,
+      warningAlertsCount,
+      resolvedAlertsCount: 0,
+    },
+    problemAreas: {
+      mostProblematicDataCenter: rack.dataCenterName,
+      mostProblematicFloor: rack.floorName,
+      mostProblematicHall: rack.hallName,
+      mostProblematicRack: rack.name,
+    },
+    analytics: {
+      mainRisks: [riskLabel(rack.mainRisk), ...rack.activeAlerts.map((alert) => alert.message)].filter(Boolean),
+      recommendations: [recommendationLabel(rack.recommendation)],
+      problematicRacks: [{
+        rackName: rack.name,
+        dataCenterName: rack.dataCenterName,
+        floorName: rack.floorName,
+        hallName: rack.hallName,
+        healthScore: rack.healthScore,
+        status: rack.status,
+        temperature: rack.temperature,
+        humidity: rack.humidity,
+        powerUsage: rack.powerKw,
+        usedUnits: rack.usedUnits,
+        totalUnits: rack.totalUnits,
+        occupancyPercent: rack.occupancyPercent,
+        mainRisk: rack.mainRisk,
+        recommendation: recommendationLabel(rack.recommendation),
+      }],
+    },
+    chartData: {
+      temperatureTrend: [{ label: 'сейчас', value: rack.temperature }],
+      powerTrend: [{ label: 'сейчас', value: rack.powerKw }],
+      alertsBySeverity: [
+        { label: 'Инфо', value: activeAlertsCount - criticalAlertsCount - warningAlertsCount },
+        { label: 'Предупреждение', value: warningAlertsCount },
+        { label: 'Критично', value: criticalAlertsCount },
+      ],
+      rackStatusDistribution: [
+        { label: 'Норма', value: rack.status === 'OK' ? 1 : 0 },
+        { label: 'Предупреждение', value: isWarning ? 1 : 0 },
+        { label: 'Критично', value: isCritical ? 1 : 0 },
+      ],
+      occupancyTrend: [{ label: 'сейчас', value: rack.occupancyPercent }],
+    },
+  };
+}
 
 function statusLabel(status: RackHealthStatus) {
   return {
@@ -222,9 +389,110 @@ dd {
   color: var(--muted);
 }
 
+.rack-ai-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.rack-ai-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.rack-ai-actions button {
+  min-height: 34px;
+}
+
+.ai-source-badge {
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--muted);
+  background: #0f172a;
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.ai-source-badge.ollama {
+  color: #bfdbfe;
+  border-color: rgba(59, 130, 246, 0.45);
+  background: rgba(37, 99, 235, 0.12);
+}
+
+.ai-source-badge.fallback {
+  color: #fde68a;
+  border-color: rgba(245, 158, 11, 0.45);
+  background: rgba(120, 53, 15, 0.16);
+}
+
+.ai-error {
+  margin-top: 10px;
+  color: #fecaca !important;
+}
+
+.rack-ai-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.rack-ai-grid article {
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #0f172a;
+}
+
+.rack-ai-grid h4,
+.rack-ai-grid p,
+.rack-ai-grid ul {
+  margin: 0;
+}
+
+.rack-ai-grid h4 {
+  margin-bottom: 8px;
+  font-size: 13px;
+}
+
+.rack-ai-grid p,
+.rack-ai-grid li {
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.rack-ai-grid ul {
+  display: grid;
+  gap: 6px;
+  padding-left: 18px;
+}
+
+.rack-ai-wide {
+  grid-column: 1 / -1;
+}
+
 @media (max-width: 760px) {
-  .modal-grid {
+  .modal-grid,
+  .rack-ai-grid {
     grid-template-columns: 1fr;
+  }
+
+  .rack-ai-head {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .rack-ai-wide {
+    grid-column: auto;
   }
 }
 </style>
